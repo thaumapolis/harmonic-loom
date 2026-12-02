@@ -176,8 +176,13 @@ export class CoupledStrings {
     // thread; when audio is off or a check drives the engine directly, it is called
     // from a test. A buffer the display filled itself would freeze or scramble
     // exactly when audio stops driving it -- which is the state the screenshots show.
-    this.traceA = new Float32Array(TRACE_SAMPLES);
+        this.traceA = new Float32Array(TRACE_SAMPLES);
     this.traceB = new Float32Array(TRACE_SAMPLES);
+    // Every step, whoever called it. `step` has two callers -- the Web Audio render
+    // thread and a check driving the engine directly -- and a screenshot is only
+    // reproducible if nobody else stepped between "driven to N" and "pixels taken".
+    // This is the counter that lets the check say so rather than assume so.
+    this.samples = 0;
   }
 
   tune(frequencyA, frequencyB, inharmonicity) {
@@ -219,7 +224,8 @@ export class CoupledStrings {
    * comment exists to prevent: it measured |A| going 0.46 to 2.4e5 in 50 samples, and
    * because both strings grew identically it also looked like energy had transferred.
    */
-  step() {
+    step() {
+    this.samples += 1;
     const { centre, width, strength } = this.bridge;
     const sa = this.a.sample();
     const sb = this.b.sample();

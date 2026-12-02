@@ -101,9 +101,21 @@ function togglePlay() {
       // them apart makes the energy transfer audible as movement across the stereo
       // field, which is the one part of the mechanism a screen cannot show.
       const node = audio.createScriptProcessor(2048, 0, 2);
-      node.onaudioprocess = (event) => {
+            node.onaudioprocess = (event) => {
         const outA = event.outputBuffer.getChannelData(0);
         const outB = event.outputBuffer.getChannelData(1);
+        // A callback can still be in flight when the context is suspended, so this is
+        // the last place that has to honour a stop. Without the gate a callback that
+        // fires after `freeze()` advances the engine, and anything that drove the
+        // engine to an exact sample count -- the screenshot checks -- is off by a
+        // number of samples chosen by the host's scheduler. Measured as a 7.78% golden
+        // disagreement on a CI runner at the desktop viewport and nowhere else, which
+        // is what a race between two threads looks like.
+        if (!state.running) {
+          outA.fill(0);
+          outB.fill(0);
+          return;
+        }
         for (let n = 0; n < outA.length; n += 1) {
           const { a, b } = engine.step();
           outA[n] = a * 0.45;
@@ -438,7 +450,10 @@ function frame() {
  * across otherwise identical runs, ~5% of pixels apart, with the failing viewport
  * varying each time. Setting `state.running = false` makes the callback return early,
  * and polling `audioContextState` confirms the thread has actually stopped before the
- * caller is allowed to drive an exact count.
+ * caller is allowed to drive an exact count. The gate is the callback's own first
+ * branch, not this function -- it was missing until 2026-12-02, which made this
+ * paragraph a promise the code did not keep and left the goldens drifting on whichever
+ * runner happened to serve a callback late.
  */
 async function freeze() {
   if (rafId !== null) {

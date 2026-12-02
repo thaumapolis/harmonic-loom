@@ -43,6 +43,10 @@ const browser = await chromium.launch({
   args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=swiftshader'],
 });
 
+// Where in the ring-in the golden frame is taken: ~120 ms, enough energy has crossed
+// to B to be visible, before the fundamental has decayed far.
+const DRIVE_SAMPLES = Math.round(44100 * 0.12);
+
 const VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 800 },
   { name: 'phone-portrait', width: 390, height: 844, isMobile: true },
@@ -196,7 +200,7 @@ try {
       layout.small.length === 0, layout.small.join(' '));
 
     /*
-     * Put the instrument into a mid-transfer state before shooting.
+     * Put the instrument into a mid-transfer state, and shoot it inside one task.
      *
      * A golden taken at rest shows a flat line for the string that was never plucked
      * and an almost featureless curve for the other, so the baseline documents that
@@ -205,32 +209,39 @@ try {
      * exchange: both lanes visibly displaced, the spectrum holding energy in both
      * colours. The baseline then *is* evidence that energy crossed, which is the one
      * claim this page rests on.
+     *
+     * Two independent things advance the engine, and both have to be out before the
+     * shutter. The render loop repaints every rAF from live state, so a shot can land
+     * between a `clearRect` and its stroke. Web Audio's render thread steps the engine
+     * itself, and it does not stop the instant `suspend()` resolves: a callback already
+     * in flight still runs. So the state the shot sees is otherwise a function of host
+     * scheduling -- which is exactly what this suite kept being bitten by. Measured
+     * three separate times, each time from a wrong assumption: ~5% drift on a run with
+     * no source change, fixed by driving to a fixed count and suspending; then a 7.78%
+     * CI-only disagreement at the desktop viewport and nowhere else, which was a
+     * callback landing between the driven count and the paint, because `paint()` sat in
+     * a second evaluate and `onaudioprocess` did not honour the stop.
+     *
+     * Hence: freeze, reset, pluck, drive, and paint in one task -- no await inside, so
+     * no callback can be served in the middle -- and the two checks below assert the
+     * count rather than trusting the freeze.
      */
-    // Drive to an exact sample count, then stop the animation before shooting.
-    //
-    // Two separate sources of nondeterminism had to go. The first is which sample
-    // the page is on: `togglePlay` starts a real AudioContext, whose render thread
-    // keeps stepping the engine while this evaluates, so the frame captured depends
-    // on host scheduling and the goldens drifted by ~5% pixel-for-pixel on a run
-    // with no source change at all. Driving to a fixed count and suspending the
-    // context freezes the state the shot sees.
-    await page.evaluate(async () => {
-      const { engine, resetForTest, freeze } = window.harmonicLoom;
-      // Freeze first, drive second. Freezing stops the audio render thread from
-      // calling step(), without which the sample count below is a lower bound and
-      // every screenshot lands on a different point of the cycle.
+    const driven = await page.evaluate(async (samplesToDrive) => {
+      const { engine, resetForTest, freeze, paint } = window.harmonicLoom;
       await freeze();
+      // Counted after the freeze: `samples` counts every step since load, and the
+      // audio thread stepped some of those legitimately while the page was playing.
+      const before = engine.samples;
       resetForTest({ centre: 2, width: 4, strength: 0.35 });
       engine.pluck('a', 0.6, 0.25);
       // ~120 ms in: enough that a clear share of the energy has crossed to B, and
       // before the fundamental has decayed far. Chosen from the rendered frame.
-      for (let n = 0; n < 44100 * 0.12; n += 1) engine.step();
-    });
-    // The second is the animation loop itself: `frame` redraws every rAF from live
-    // engine state, so a shot can land between two paints. With audio suspended the
-    // redraw is idempotent, but one explicit synchronous paint makes the pixels
-    // deterministic rather than merely convergent.
-    await page.evaluate(() => window.harmonicLoom.paint());
+      for (let n = 0; n < samplesToDrive; n += 1) engine.step();
+      paint();
+      return { delta: engine.samples - before, after: engine.samples };
+    }, DRIVE_SAMPLES);
+    check(`the frame is driven to exactly ${DRIVE_SAMPLES} samples`,
+      driven.delta === DRIVE_SAMPLES, `advanced ${driven.delta} samples`);
 
     // Frames: the whole instrument as a visitor sees it, and the spectrum on its own.
     // The list is derived from what the layout actually renders, so the golden set is
@@ -245,6 +256,13 @@ try {
       check(`${viewport.name} has no baselines for views it no longer renders`,
         stale.length === 0, stale.join(' '));
     }
+    // Read again, after every screenshot has been taken. This is the assertion that
+    // would have caught the CI-only drift: if any callback advanced the engine on the
+    // way to the shutter, the pixels are not the frame this drove.
+    const stillThere = await page.evaluate(() => window.harmonicLoom.engine.samples);
+    check("nothing advanced the engine between the paint and the shutter",
+      stillThere === driven.after, `sample ${driven.after} painted, ${stillThere} after the shots`);
+
     if (shouldUpdate()) {
       const goldens = goldenDir(root);
       for (const label of shown) {
