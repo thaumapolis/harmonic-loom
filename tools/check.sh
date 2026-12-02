@@ -38,10 +38,15 @@ if ! (touch index.html 2>/dev/null && rm -f index.html); then
 fi
 export HTML_OUT
 
-# Build before anything reads the page. index.html is generated and deliberately not
-# committed, so a fresh checkout -- and every CI runner -- has no page to open or
-# compare. Building is always correct: the freshness comparison below is what proves
-# the result matches src/, which is why the artifact need not be committed.
+# Build before anything reads the page: index.html is generated, so a fresh checkout
+# has nothing to open. It is also committed here, which is not the arrangement this
+# comment originally described -- and the arrangement matters, because two consumers
+# read the artifact straight out of git rather than building it: the organisation's
+# Pages publish step (thaumapolis.github.io/.github/workflows/pages.yml, which serves
+# https://thaumapolis.github.io/harmonic-loom/) and the showcase's offline proof. A
+# gitignored artifact makes both of them see nothing, which is the failure recorded in
+# knowledge/publishing.md. Building is always correct either way; the freshness
+# comparison below is the obligation that comes with committing the result.
 if ! "$NODE_BIN" tools/build.mjs "$HTML_OUT"; then
   echo "FAIL: tools/build.mjs did not run; nothing below can check the generated page." >&2
   exit 1
